@@ -1,2 +1,3 @@
 # EDRhinoFinder
-Utility for finding Rhino mining spots in Elite: Dangerous.
+
+Free, open source utility for finding Rhino mining spots in Elite: Dangerous.
