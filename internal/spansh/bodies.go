@@ -1,13 +1,7 @@
 package spansh
 
-import (
-	"bytes"
-	"encoding/json/v2"
-	"net/http"
-)
-
-const bodySaveURL = "https://www.spansh.co.uk/api/bodies/search/save"
-const bodyRecallURL = "https://www.spansh.co.uk/api/bodies/search/recall"
+const bodySaveUrl = "https://www.spansh.co.uk/api/bodies/search/save"
+const bodyRecallUrl = "https://www.spansh.co.uk/api/bodies/search/recall"
 
 type VolcanismType int
 
@@ -63,7 +57,8 @@ type bodiesResponse struct {
 	PageSize int `json:"size"`
 }
 
-func (r bodiesResponse) parseBodies() []Body {
+// parseFromPage implements the parseableFromPage interface.
+func (r bodiesResponse) parseFromPage() []Body {
 	bodies := make([]Body, len(r.Results))
 
 	for i, body := range r.Results {
@@ -92,6 +87,16 @@ func (r bodiesResponse) parseBodies() []Body {
 	return bodies
 }
 
+// numResults implements the [parseableFromPage] interface.
+func (r bodiesResponse) numResults() int {
+	return r.NumBodies
+}
+
+// pageSize implements the [parseableFromPage] interface.
+func (r bodiesResponse) pageSize() int {
+	return r.PageSize
+}
+
 type bodiesRequest struct {
 	Filters struct {
 		IsLandable             value[bool]     `json:"is_landable,omitempty"`
@@ -114,11 +119,11 @@ func NewBodiesRequest(power Power, powerStates []PowerState) *bodiesRequest {
 
 	req := new(bodiesRequest)
 	req.Filters.IsLandable.Value = true
-	// TODO: update for non-monazite stuff
+	// TODO: update for non-monazite stuff?
 	req.Filters.SystemControllingPower.Value = []string{power.String()}
 	req.Filters.Subtype.Value = []string{"Rocky body"}
 	req.Filters.SystemPowerState.Value = powStateStrs
-	req.Sort = sortByDistance()
+	req.Sort = makeSort()
 
 	// max page size. we want to minimize the number of requests made to Spansh
 	req.PageSize = 500
@@ -127,74 +132,16 @@ func NewBodiesRequest(power Power, powerStates []PowerState) *bodiesRequest {
 	return req
 }
 
-// Sends the request to the spansh save api
-func (r bodiesRequest) save() (resp saveResponse, err error) {
-	// see api.go for details on how the spansh API works
-	requestJson, err := json.Marshal(r)
-	if err != nil {
-		return saveResponse{}, err
-	}
-
-	httpResp, err := http.Post(bodySaveURL, "application/json", bytes.NewReader(requestJson))
-	if err != nil {
-		return saveResponse{}, err
-	}
-	defer func() { _ = httpResp.Body.Close() }()
-
-	if err := json.UnmarshalRead(httpResp.Body, &resp); err != nil {
-		return saveResponse{}, err
-	}
-
-	return resp, nil
-}
-
-func recall(saveResp saveResponse) ([]Body, error) {
-	// TODO: move to api.go when implementing station search?
-
-	// since you need to paginate, small helper function to recall a certain page
-	recallAt := func(page int) (bodiesResponse, error) {
-		httpResp, err := http.Get(bodyRecallURL + "/" + saveResp.SearchReference + "/1")
-		if err != nil {
-			return bodiesResponse{}, err
-		}
-		defer func() { _ = httpResp.Body.Close() }()
-
-		var resp bodiesResponse
-		if err := json.UnmarshalRead(httpResp.Body, &resp); err != nil {
-			return bodiesResponse{}, err
-		}
-
-		return resp, nil
-	}
-
-	resp, err := recallAt(1)
+func (r bodiesRequest) Search() ([]Body, error) {
+	saveResp, err := save(r, bodySaveUrl)
 	if err != nil {
 		return nil, err
 	}
-	bodies := make([]Body, 0, resp.NumBodies)
-	bodies = append(bodies, resp.parseBodies()...)
 
-	numPages := resp.NumBodies / resp.PageSize
-	if resp.NumBodies%resp.PageSize != 0 {
-		numPages++
-	}
-
-	for page := 2; page <= numPages; page++ {
-		resp, err := recallAt(page)
-		if err != nil {
-			return nil, err
-		}
-		bodies = append(bodies, resp.parseBodies()...)
+	bodies, err := recall[bodiesResponse](saveResp, bodyRecallUrl)
+	if err != nil {
+		return nil, err
 	}
 
 	return bodies, nil
-}
-
-func (r bodiesRequest) Search() ([]Body, error) {
-	saveResp, err := r.save()
-	if err != nil {
-		return nil, err
-	}
-
-	return recall(saveResp)
 }
